@@ -78,7 +78,7 @@ struct ContentView: View {
                 Label("导出 PDF", systemImage: "square.and.arrow.down")
             }
             .help("导出合并后的 PDF（⌘S）")
-            .disabled(state.items.isEmpty)
+            .disabled(state.printItems.isEmpty)
 
             Button {
                 state.printDocument()
@@ -86,7 +86,7 @@ struct ContentView: View {
                 Label("打印", systemImage: "printer")
             }
             .help("打印（⌘P）")
-            .disabled(state.items.isEmpty)
+            .disabled(state.printItems.isEmpty)
         }
     }
 

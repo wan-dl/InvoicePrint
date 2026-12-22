@@ -13,7 +13,13 @@ struct PreviewView: View {
                     .ignoresSafeArea()
 
                 if state.previewPages.isEmpty {
-                    emptyState
+                    if !state.items.isEmpty && !state.automaticSelection && state.selectedIDs.isEmpty {
+                        Text("勾选要打印的发票").foregroundStyle(.secondary)
+                    } else if !state.items.isEmpty && state.automaticSelection && !state.targetAmount.isEmpty {
+                        Text(state.selectionSummary).foregroundStyle(.secondary)
+                    } else {
+                        emptyState
+                    }
                 } else {
                     ScrollView {
                         LazyVGrid(columns: columns, spacing: 28) {
@@ -63,34 +69,26 @@ struct PreviewView: View {
 
     @ViewBuilder
     private var amountSummary: some View {
-        if state.detectedCount > 0 {
-            Button {
-                state.copyTotal()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "yensign.circle.fill")
-                        .foregroundStyle(Color.green)
-                    Text("合计 \(AmountExtractor.format(state.totalAmount))")
-                        .font(.callout.weight(.semibold).monospacedDigit())
-                    Text("(\(state.detectedCount)/\(state.items.count))")
+        let known = state.previewAmounts
+        let count = state.previewIDs.count
+        let total = known.reduce(0, +)
+        Button {
+            state.copyAmount(total)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "yensign.circle.fill")
+                    .foregroundStyle(Color.green)
+                Text("预览合计 \(AmountExtractor.format(total))")
+                    .font(.callout.weight(.semibold).monospacedDigit())
+                if known.count < count {
+                    Text("已识别 \(known.count)/\(count)")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
             }
-            .buttonStyle(.plain)
-            .help("点击复制合计金额")
-        } else if state.amountsLoading {
-            HStack(spacing: 5) {
-                ProgressView().controlSize(.small)
-                Text("识别金额…")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        } else {
-            Text("未识别到金额")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
+        .buttonStyle(.plain)
+        .help("点击复制当前预览中已识别的发票合计金额")
     }
 
     private var emptyState: some View {

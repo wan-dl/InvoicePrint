@@ -27,8 +27,10 @@ struct InvoicePrintApp: App {
             CommandGroup(after: .newItem) {
                 Divider()
                 Button("导出 PDF…") { state.export() }
+                    .disabled(state.printItems.isEmpty)
                     .keyboardShortcut("s", modifiers: .command)
                 Button("打印…") { state.printDocument() }
+                    .disabled(state.printItems.isEmpty)
                     .keyboardShortcut("p", modifiers: .command)
             }
         }
@@ -36,11 +38,11 @@ struct InvoicePrintApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .aqua)
     }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         let urls = urls

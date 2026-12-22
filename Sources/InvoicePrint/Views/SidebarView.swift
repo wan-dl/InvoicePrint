@@ -4,6 +4,11 @@ import InvoicePrintCore
 struct SidebarView: View {
     @EnvironmentObject var state: AppState
 
+    @FocusState private var amountFocused: Bool
+    @Namespace private var sidebarSpace
+    @State private var checkboxInset: CGFloat = 8
+    private let cardLeadingMargin: CGFloat = 3
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -11,29 +16,94 @@ struct SidebarView: View {
             if state.items.isEmpty {
                 emptyHint
             } else {
+                HStack {
+                    Toggle("全选", isOn: Binding(
+                        get: { state.selectedIDs.count == state.items.count },
+                        set: { state.selectAll($0) }
+                    ))
+                    .toggleStyle(InvoiceCheckboxStyle(mixed: !state.selectedIDs.isEmpty && state.selectedIDs.count < state.items.count))
+                    .disabled(state.automaticSelection)
+                    Spacer()
+                    Text("已选 \(state.selectedIDs.count)/\(state.items.count)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.leading, checkboxInset)
+                .padding(.trailing, 14)
+                .padding(.vertical, 6)
                 fileList
+                Divider()
+                amountControls
             }
         }
+        .coordinateSpace(name: sidebarSpace)
+    }
+
+    private var amountControls: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Toggle("自动计算合适金额", isOn: $state.automaticSelection)
+                .font(.callout.weight(.semibold))
+                .toggleStyle(InvoiceCheckboxStyle())
+            if state.automaticSelection {
+                HStack(spacing: 8) {
+                    Text("目标打印金额")
+                        .font(.caption.weight(.medium))
+                        .fixedSize()
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text("¥").foregroundStyle(.secondary)
+                        TextField("留空打印全部", text: $state.targetAmount)
+                            .textFieldStyle(.plain)
+                            .focused($amountFocused)
+                            .accessibilityLabel("目标打印金额（元）")
+                        if !state.targetAmount.isEmpty {
+                            Button { state.targetAmount = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("清除目标金额")
+                            .help("清除目标金额")
+                        }
+                    }
+                    .font(.body.monospacedDigit())
+                    .padding(.horizontal, 9)
+                    .frame(height: 26)
+                    .background(Color.accentColor.opacity(amountFocused ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(amountFocused ? Color.accentColor : Color.secondary.opacity(0.25))
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+            Text(state.selectionSummary)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.leading, max(0, checkboxInset - cardLeadingMargin))
+        .padding(.trailing, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .padding(.leading, cardLeadingMargin)
+        .padding(.trailing, 8)
+        .padding(.vertical, 4)
     }
 
     private var header: some View {
         HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(LinearGradient(colors: [.accentColor, .accentColor.opacity(0.65)],
-                                         startPoint: .top, endPoint: .bottom))
-                Image(systemName: "doc.on.doc.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 32, height: 32)
-
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("发票文件")
                     .font(.headline)
-                Text(state.items.isEmpty ? "尚未添加" : "\(state.items.count) 个文件")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if !state.items.isEmpty {
+                    Button { state.copyAmount(state.totalAmount) } label: {
+                        Text("全部合计 \(AmountExtractor.format(state.totalAmount))")
+                            .font(.callout.monospacedDigit())
+                    }
+                    .buttonStyle(.plain)
+                    .help("点击复制全部已识别发票的合计金额")
+                }
             }
 
             Spacer()
@@ -68,12 +138,23 @@ struct SidebarView: View {
         List {
             ForEach(state.items) { item in
                 FileRow(item: item)
+                    .background {
+                        if item.id == state.items.first?.id {
+                            GeometryReader { geometry in
+                                let inset = geometry.frame(in: .named(sidebarSpace)).minX
+                                Color.clear
+                                    .onAppear { checkboxInset = inset }
+                                    .onChange(of: inset) { checkboxInset = $0 }
+                            }
+                        }
+                    }
                     .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
             }
             .onMove { state.move(from: $0, to: $1) }
             .onDelete { state.remove(at: $0) }
         }
-        .listStyle(.sidebar)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 
     private var emptyHint: some View {
@@ -110,67 +191,33 @@ struct FileRow: View {
     let item: InputItem
     @State private var hovering = false
 
-    private var tint: Color { item.kind == .pdf ? .red : .blue }
-    private var symbol: String { item.kind == .pdf ? "doc.richtext.fill" : "photo.fill" }
-
-    private var originBadge: some View {
-        HStack(spacing: 2) {
-            Image(systemName: item.origin == .download ? "globe" : "folder")
-                .font(.system(size: 8, weight: .semibold))
-            Text(item.origin.title)
-                .font(.system(size: 9, weight: .semibold))
-        }
-        .foregroundStyle(item.origin == .download ? Color.orange : Color.secondary)
-        .padding(.horizontal, 4)
-        .padding(.vertical, 0.5)
-        .background(
-            Capsule().fill((item.origin == .download ? Color.orange : Color.secondary).opacity(0.12))
-        )
-        .help(item.origin == .download ? "从网络下载" : "从本地导入")
-    }
-
     var body: some View {
-        HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(tint.opacity(0.15))
-                Image(systemName: symbol)
-                    .font(.system(size: 14))
-                    .foregroundStyle(tint)
-            }
-            .frame(width: 30, height: 30)
+        HStack(spacing: 7) {
+            Toggle("选择打印 \(item.name)", isOn: Binding(
+                get: { state.selectedIDs.contains(item.id) },
+                set: { state.setSelected($0, item: item) }
+            ))
+            .toggleStyle(InvoiceCheckboxStyle(showsLabel: false))
+            .disabled(state.automaticSelection)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.name)
-                    .font(.callout)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                HStack(spacing: 5) {
-                    Text(item.kind == .pdf ? "PDF" : "图片")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    if item.kind == .pdf && item.pageCount > 1 {
-                        Text("· \(item.pageCount) 页")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                    }
-                    originBadge
-                }
-            }
+            Text(item.name)
+                .font(.callout)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help("\(item.name) · \(item.origin.title) · \(item.pageCount) 页")
 
-            Spacer(minLength: 4)
-
-            if let amount = state.amounts[item.id] {
-                Text(AmountExtractor.format(amount))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .help("识别金额")
-            }
-
+            Text(state.amounts[item.id].map(AmountExtractor.format) ?? "—")
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(state.selectedIDs.contains(item.id) ? Color.primary : .secondary)
+                .fixedSize()
+                .help("识别金额")
+        }
+        .padding(.trailing, 18)
+        .frame(minHeight: 30)
+        .overlay(alignment: .trailing) {
             if hovering {
-                Button {
-                    state.remove(item)
-                } label: {
+                Button { state.remove(item) } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
                 }
@@ -178,8 +225,48 @@ struct FileRow: View {
                 .help("移除")
             }
         }
-        .padding(.vertical, 3)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
+        .contextMenu {
+            Button("移除发票") { state.remove(item) }
+        }
+    }
+}
+
+private struct InvoiceCheckboxStyle: ToggleStyle {
+    var mixed = false
+    var showsLabel = true
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let marked = mixed || configuration.isOn
+        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            HStack(spacing: 7) {
+                ZStack {
+                    shape.fill(marked ? Color.accentColor : Color.clear)
+                    if marked {
+                        Image(systemName: mixed ? "minus" : "checkmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                    } else {
+                        shape.strokeBorder(Color.secondary.opacity(0.45))
+                    }
+                }
+                .frame(width: 14, height: 14)
+                .opacity(isEnabled ? 1 : 0.65)
+                if showsLabel { configuration.label }
+            }
+            .frame(minHeight: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+                .toggleStyle(.checkbox)
+                .accessibilityValue(mixed ? "部分选中" : configuration.isOn ? "已选中" : "未选中")
+        }
     }
 }

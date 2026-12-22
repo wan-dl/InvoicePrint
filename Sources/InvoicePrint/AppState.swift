@@ -9,9 +9,14 @@ import InvoicePrintCore
 final class AppState: ObservableObject {
     static let shared = AppState()
 
-    @Published var items: [InputItem] = []
+    @Published var items: [InputItem] = [] { didSet { recomputeAmounts() } }
     @Published var config = LayoutConfig()
-    @Published var previewPages: [NSImage] = []
+    @Published var previewPages: [NSImage] = [] {
+        didSet { if previewPages.isEmpty { previewIDs = [] } }
+    }
+    private(set) var previewIDs: [UUID] = []
+
+    var previewAmounts: [Double] { previewIDs.compactMap { amounts[$0] } }
     @Published var status: String = "拖入 PDF 或图片，或点击“添加文件”"
     @Published var errorMessage: String?
     @Published var isBuilding = false
@@ -23,8 +28,34 @@ final class AppState: ObservableObject {
 
     private var buildWorkItem: DispatchWorkItem?
     private var cancellables = Set<AnyCancellable>()
-    private var amountCache: [UUID: Double] = [:]
     private var amountChecked = Set<UUID>()
+    private var amountPending = Set<UUID>()
+    private var selectionTask: Task<Void, Never>?
+    private var buildVersion = 0
+    @Published var automaticSelection = false { didSet { updateSelection() } }
+    @Published var targetAmount = "" { didSet { updateSelection() } }
+    @Published private(set) var selectedIDs = Set<UUID>()
+    @Published private(set) var selectionSummary = ""
+
+    var printItems: [InputItem] {
+        items.filter { selectedIDs.contains($0.id) }
+    }
+
+    func setSelected(_ selected: Bool, item: InputItem) {
+        guard !automaticSelection else { return }
+        if selected {
+            selectedIDs.insert(item.id)
+        } else {
+            selectedIDs.remove(item.id)
+        }
+        updateSelection()
+    }
+
+    func selectAll(_ selected: Bool) {
+        guard !automaticSelection else { return }
+        selectedIDs = selected ? Set(items.map(\.id)) : []
+        updateSelection()
+    }
 
     var totalAmount: Double {
         items.compactMap { amounts[$0.id] }.reduce(0, +)
@@ -42,13 +73,6 @@ final class AppState: ObservableObject {
             }
             .store(in: &cancellables)
 
-        $items
-            .dropFirst()
-            .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.recomputeAmounts() }
-            }
-            .store(in: &cancellables)
     }
 
     func addFiles() {
@@ -85,6 +109,9 @@ final class AppState: ObservableObject {
         }
         let existing = Set(items.map { $0.url.standardizedFileURL })
         let filtered = newItems.filter { !existing.contains($0.url.standardizedFileURL) }
+        if !automaticSelection {
+            selectedIDs.formUnion(filtered.map(\.id))
+        }
         items.append(contentsOf: filtered)
         sortItems(.natural, manually: false)
         scheduleBuild()
@@ -104,7 +131,7 @@ final class AppState: ObservableObject {
         items.removeAll()
         previewPages.removeAll()
         amounts.removeAll()
-        amountCache.removeAll()
+        targetAmount = ""
         amountChecked.removeAll()
         status = "列表已清空"
     }
@@ -127,6 +154,7 @@ final class AppState: ObservableObject {
     }
 
     func scheduleBuild() {
+        buildVersion += 1
         buildWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor in self?.rebuild() }
@@ -136,22 +164,26 @@ final class AppState: ObservableObject {
     }
 
     func rebuild() {
+        let items = printItems
+        let version = buildVersion
         guard !items.isEmpty else {
+            isBuilding = false
             previewPages = []
-            status = "拖入 PDF 或图片，或点击“添加文件”"
+            status = self.items.isEmpty ? "拖入 PDF 或图片，或点击“添加文件”" : "暂无待打印发票"
             return
         }
         isBuilding = true
-        let items = self.items
         let config = self.config
         Task.detached(priority: .userInitiated) {
             do {
                 let data = try MergeEngine.buildPDF(items: items, config: config)
                 await MainActor.run {
-                    self.apply(data: data, itemCount: items.count)
+                    guard version == self.buildVersion else { return }
+                    self.apply(data: data, items: items)
                 }
             } catch {
                 await MainActor.run {
+                    guard version == self.buildVersion else { return }
                     self.errorMessage = error.localizedDescription
                     self.isBuilding = false
                 }
@@ -159,27 +191,23 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func apply(data: Data, itemCount: Int) {
+    private func apply(data: Data, items: [InputItem]) {
         let pages = MergeEngine.renderPreviews(data: data)
+        previewIDs = items.map(\.id)
         previewPages = pages
-        status = "共 \(itemCount) 个文件 → \(pages.count) 页"
+        status = "共 \(items.count) 个文件 → \(pages.count) 页"
         isBuilding = false
     }
 
     func recomputeAmounts() {
-        let items = self.items
-        var merged: [UUID: Double] = [:]
-        for item in items where item.kind == .pdf || item.kind == .image {
-            if let cached = amountCache[item.id] { merged[item.id] = cached }
-        }
-        amounts = merged
-
-        let pending = items.filter { !amountChecked.contains($0.id) }
-        guard !pending.isEmpty else {
-            amountsLoading = false
-            return
-        }
-        amountsLoading = true
+        let ids = Set(items.map(\.id))
+        amounts = amounts.filter { ids.contains($0.key) }
+        amountChecked.formIntersection(ids)
+        let pending = items.filter { !amountChecked.contains($0.id) && !amountPending.contains($0.id) }
+        amountPending.formUnion(pending.map(\.id))
+        amountsLoading = !amountPending.isDisjoint(with: ids)
+        updateSelection()
+        guard !pending.isEmpty else { return }
         Task.detached(priority: .utility) {
             var found: [UUID: Double] = [:]
             for item in pending {
@@ -189,18 +217,64 @@ final class AppState: ObservableObject {
             }
             let extracted = found
             await MainActor.run {
-                for item in pending { self.amountChecked.insert(item.id) }
-                for (id, value) in extracted { self.amountCache[id] = value }
-                var updated = self.amounts
-                for (id, value) in extracted { updated[id] = value }
-                self.amounts = updated
-                self.amountsLoading = false
+                let ids = Set(self.items.map(\.id))
+                let finished = Set(pending.map(\.id))
+                self.amountPending.subtract(finished)
+                self.amountChecked.formUnion(finished.intersection(ids))
+                self.amounts.merge(extracted.filter { ids.contains($0.key) }) { _, new in new }
+                self.amountsLoading = !self.amountPending.isDisjoint(with: ids)
+                self.updateSelection()
             }
         }
     }
 
-    func copyTotal() {
-        let text = AmountExtractor.format(totalAmount)
+    private func updateSelection() {
+        selectionTask?.cancel()
+        scheduleBuild()
+        guard automaticSelection else {
+            selectedIDs.formIntersection(items.map(\.id))
+            let known = selectedIDs.compactMap { amounts[$0] }
+            let total = AmountExtractor.format(known.reduce(0, +))
+            selectionSummary = "已选 \(selectedIDs.count) 个 · 已识别合计 \(total)"
+            if selectedIDs.isEmpty { previewPages = [] }
+            return
+        }
+        guard !targetAmount.isEmpty else {
+            selectedIDs = Set(items.map(\.id))
+            selectionSummary = "优先凑足目标，否则选超出最少的组合"
+            return
+        }
+        selectedIDs = []
+        previewPages = []
+        guard let target = InvoiceSelection.targetCents(targetAmount) else {
+            selectionSummary = "请输入大于零的金额，最多两位小数"
+            return
+        }
+        guard !amountsLoading else { selectionSummary = "正在识别发票金额…"; return }
+        let candidates = items.compactMap { item -> (id: UUID, cents: Int)? in
+            guard let amount = amounts[item.id], let cents = Int(exactly: (amount * 100).rounded()) else { return nil }
+            return (item.id, cents)
+        }
+        selectionSummary = "正在计算组合…"
+        selectionTask = Task.detached(priority: .userInitiated) {
+            guard let (ids, sum) = try? InvoiceSelection.match(candidates, target: target) else { return }
+            await MainActor.run {
+                guard !Task.isCancelled else { return }
+                self.selectedIDs = ids
+                guard !ids.isEmpty else {
+                    self.selectionSummary = self.detectedCount == 0 ? "未识别到可用金额" : "已识别金额不足，无法达到目标"
+                    return
+                }
+                let total = AmountExtractor.format(Double(sum) / 100)
+                let gap = AmountExtractor.format(Double(sum - target) / 100)
+                self.selectionSummary = "已选 \(ids.count) 个 · \(total) · " + (sum == target ? "正好达到目标" : "超出 \(gap)")
+                self.scheduleBuild()
+            }
+        }
+    }
+
+    func copyAmount(_ amount: Double) {
+        let text = AmountExtractor.format(amount)
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
@@ -208,6 +282,7 @@ final class AppState: ObservableObject {
     }
 
     func export() {
+        let items = printItems
         guard !items.isEmpty else { return }
         do {
             let data = try MergeEngine.buildPDF(items: items, config: config)
@@ -220,6 +295,7 @@ final class AppState: ObservableObject {
     }
 
     func printDocument() {
+        let items = printItems
         guard !items.isEmpty else { return }
         do {
             let data = try MergeEngine.buildPDF(items: items, config: config)

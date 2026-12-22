@@ -61,7 +61,7 @@ struct DownloadSheet: View {
             if state.downloadURLText.isEmpty {
                 Text("https://example.com/invoice.pdf\nhttps://example.com/invoice.png")
                     .font(.system(.body, design: .monospaced))
-                    .foregroundStyle(Color.secondary.opacity(0.55))
+                    .foregroundStyle(.secondary)
                     .padding(.horizontal, 13)
                     .padding(.vertical, 16)
                     .allowsHitTesting(false)

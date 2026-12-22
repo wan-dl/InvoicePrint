@@ -8,21 +8,22 @@ struct LayoutPreset: Identifiable, Hashable {
     var id: String { "\(columns)x\(rows)" }
     var title: String { "\(columns)×\(rows)" }
 
-    static let all: [LayoutPreset] = [
+    var menuTitle: String { "\(title)　每页 \(columns * rows) 张" }
+
+    static let frequent = [
+        LayoutPreset(columns: 1, rows: 2),
+        LayoutPreset(columns: 2, rows: 3)
+    ]
+
+    static let remaining = [
         LayoutPreset(columns: 1, rows: 1),
         LayoutPreset(columns: 2, rows: 1),
-        LayoutPreset(columns: 1, rows: 2),
         LayoutPreset(columns: 2, rows: 2),
         LayoutPreset(columns: 3, rows: 1),
         LayoutPreset(columns: 1, rows: 3),
         LayoutPreset(columns: 3, rows: 2),
-        LayoutPreset(columns: 2, rows: 3),
         LayoutPreset(columns: 3, rows: 3)
     ]
-
-    static func matching(rows: Int, columns: Int) -> LayoutPreset? {
-        all.first { $0.rows == rows && $0.columns == columns }
-    }
 }
 
 struct SettingsBar: View {
@@ -31,8 +32,7 @@ struct SettingsBar: View {
     private var presetBinding: Binding<LayoutPreset> {
         Binding(
             get: {
-                LayoutPreset.matching(rows: state.config.rows, columns: state.config.columns)
-                    ?? LayoutPreset(columns: state.config.columns, rows: state.config.rows)
+                LayoutPreset(columns: state.config.columns, rows: state.config.rows)
             },
             set: { preset in
                 state.config.columns = preset.columns
@@ -88,16 +88,25 @@ struct SettingsBar: View {
     }
 
     private var presetControl: some View {
-        Picker(selection: presetBinding) {
-            ForEach(LayoutPreset.all) { preset in
-                Text("\(preset.title)　每页 \(preset.columns * preset.rows) 张").tag(preset)
-            }
-        } label: {
+        HStack(spacing: 6) {
             Label("宫格", systemImage: "square.grid.2x2")
+            Menu(presetBinding.wrappedValue.menuTitle) {
+                presetOptions(LayoutPreset.frequent)
+                Divider()
+                presetOptions(LayoutPreset.remaining)
+            }
         }
-        .pickerStyle(.menu)
         .fixedSize()
         .help("每页排版（列×行）")
+    }
+
+    private func presetOptions(_ presets: [LayoutPreset]) -> some View {
+        ForEach(presets) { preset in
+            Toggle(preset.menuTitle, isOn: Binding(
+                get: { presetBinding.wrappedValue == preset },
+                set: { _ in presetBinding.wrappedValue = preset }
+            ))
+        }
     }
 
     private var paperControl: some View {
